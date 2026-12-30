@@ -55,30 +55,28 @@ body{font-family:system-ui;background:#e8edf2}
 <script src="config.js"></script>
 
 <script>
-const START=[23.025213,72.601441], END=[23.0626,72.8411], TOTAL=2700;
 
-
-// Same route waypoints as the controller.
-
+const START=[23.026265,72.601902];
+const END=[23.1831,72.6313];
+const TOTAL=2700;
 
 const params=new URLSearchParams(location.search);
 const sessionId=params.get('session');
 
 // Initialize map.
-const map=L.map('map').setView([19.14,72.91],11);
+const map=L.map('map').setView([23.10,72.62],11);
 
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
  maxZoom:19,
  attribution:'© OpenStreetMap contributors'
 }).addTo(map);
 
-// Moving marker.
-
-const marker = L.marker(START,{
+// Google Maps-style directional arrow.
+const marker=L.marker(START,{
  icon:L.divIcon({
   className:'',
   html:`
-   <div id="moving-arrow" style="
+   <div style="
     width:32px;
     height:32px;
     display:flex;
@@ -101,15 +99,13 @@ const marker = L.marker(START,{
  })
 }).addTo(map);
 
-
+// Route coordinates.
 let coords=[START,END];
 
-// Load road route through the specified waypoints.
+// Fetch route directly between source and destination.
 async function route(){
  try{
-  const stops=ROUTE_WAYPOINTS
-   .map(([lat,lon])=>`${lon},${lat}`)
-   .join(';');
+  const stops=`${START[1]},${START[0]};${END[1]},${END[0]}`;
 
   const url=
    `https://router.project-osrm.org/route/v1/driving/${stops}?overview=full&geometries=geojson&steps=false`;
@@ -165,7 +161,7 @@ function at(progress){
  return END;
 }
 
-// Latest state received from the controller.
+// Latest state received from controller.
 let journey={
  status:'stopped',
  elapsed:0,
@@ -176,7 +172,7 @@ let journey={
 function currentElapsed(){
  let elapsed=Number(journey.elapsed)||0;
 
- if(journey.status==='moving' && journey.updated_at){
+ if(journey.status==='moving'&&journey.updated_at){
   const age=Math.max(
    0,
    (Date.now()-new Date(journey.updated_at).getTime())/1000
@@ -188,7 +184,7 @@ function currentElapsed(){
  return Math.min(TOTAL,Math.max(0,elapsed));
 }
 
-// Apply updates received from Supabase.
+// Apply Supabase updates.
 function apply(row){
  if(!row)return;
 
@@ -202,13 +198,12 @@ function apply(row){
  marker.setLatLng(at(progress));
 }
 
-// Continuously animate marker between Supabase updates.
-
+// Continuously move and rotate the arrow.
 function animate(){
  const elapsed=currentElapsed();
  const progress=Math.min(1,elapsed/TOTAL);
- const position=at(progress);
 
+ const position=at(progress);
  const next=at(Math.min(1,progress+0.001));
 
  const angle=Math.atan2(
@@ -227,25 +222,23 @@ function animate(){
  requestAnimationFrame(animate);
 }
 
-
-// Connect to Supabase and start synchronization.
+// Connect to Supabase.
 (async()=>{
 
  if(!sessionId){
-  document.querySelector('.banner small').textContent=
-   'Missing session ID in the shared link';
+  document.querySelector('.banner').innerHTML=
+   '<strong>Missing session ID in the shared link</strong>';
   return;
  }
 
  if(!window.APP_CONFIG?.SUPABASE_URL||
     !APP_CONFIG.SUPABASE_ANON_KEY){
 
-  document.querySelector('.banner small').textContent=
-   'Tracking service is not configured';
+  document.querySelector('.banner').innerHTML=
+   '<strong>Tracking service is not configured</strong>';
   return;
  }
 
- // Load route before starting marker animation.
  await route();
 
  const sb=supabase.createClient(
@@ -253,7 +246,7 @@ function animate(){
   APP_CONFIG.SUPABASE_ANON_KEY
  );
 
- // Fetch existing journey state.
+ // Fetch existing session state.
  const {data,error}=await sb
   .from('journey_sessions')
   .select('*')
@@ -268,7 +261,7 @@ function animate(){
   apply(data);
  }
 
- // Subscribe to controller updates.
+ // Subscribe to real-time controller updates.
  sb.channel('journey-'+sessionId)
   .on(
    'postgres_changes',
@@ -288,10 +281,11 @@ function animate(){
    console.log('Realtime subscription:',status);
   });
 
- // Start continuous marker animation.
+ // Start continuous animation.
  animate();
 
 })();
+
 </script>
 
 </body>
