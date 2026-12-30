@@ -1,0 +1,298 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shared location</title>
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+
+<style>
+*{box-sizing:border-box}
+html,body,#map{height:100%;margin:0}
+body{font-family:system-ui;background:#e8edf2}
+
+.banner{
+ position:absolute;
+ z-index:1000;
+ top:12px;
+ left:12px;
+ right:12px;
+ max-width:460px;
+ margin:auto;
+ background:#fff;
+ padding:12px 15px;
+ border-radius:13px;
+ box-shadow:0 3px 18px #17203325
+}
+
+.banner strong{display:block;color:#172033}
+.banner small{color:#64748b}
+
+.sim{
+ font-size:11px;
+ color:#8a4b08;
+ background:#fff3d6;
+ border-radius:6px;
+ padding:3px 6px;
+ display:inline-block;
+ margin-top:5px
+}
+</style>
+</head>
+
+<body>
+
+<div id="map"></div>
+
+<div class="banner">
+ <strong>Shared location</strong>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="config.js"></script>
+
+<script>
+const START=[23.025213,72.601441], END=[23.0626,72.8411], TOTAL=2700;
+
+
+// Same route waypoints as the controller.
+
+
+const params=new URLSearchParams(location.search);
+const sessionId=params.get('session');
+
+// Initialize map.
+const map=L.map('map').setView([19.14,72.91],11);
+
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
+ maxZoom:19,
+ attribution:'© OpenStreetMap contributors'
+}).addTo(map);
+
+// Moving marker.
+
+const marker = L.marker(START,{
+ icon:L.divIcon({
+  className:'',
+  html:`
+   <div id="moving-arrow" style="
+    width:32px;
+    height:32px;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    filter:drop-shadow(0 2px 4px rgba(0,0,0,.4));
+   ">
+    <svg width="30" height="30" viewBox="0 0 30 30"
+         style="overflow:visible">
+     <path d="M15 2 L26 25 L15 20 L4 25 Z"
+       fill="#1677e8"
+       stroke="white"
+       stroke-width="2"
+       stroke-linejoin="round"/>
+    </svg>
+   </div>
+  `,
+  iconSize:[32,32],
+  iconAnchor:[16,16]
+ })
+}).addTo(map);
+
+
+let coords=[START,END];
+
+// Load road route through the specified waypoints.
+async function route(){
+ try{
+  const stops=ROUTE_WAYPOINTS
+   .map(([lat,lon])=>`${lon},${lat}`)
+   .join(';');
+
+  const url=
+   `https://router.project-osrm.org/route/v1/driving/${stops}?overview=full&geometries=geojson&steps=false`;
+
+  const response=await fetch(url);
+  const result=await response.json();
+
+  if(result.code==='Ok' && result.routes?.[0]){
+   coords=result.routes[0].geometry.coordinates
+    .map(c=>[c[1],c[0]]);
+
+   map.fitBounds(L.latLngBounds(coords).pad(.12));
+  }else{
+   console.warn('OSRM route unavailable:',result);
+  }
+
+ }catch(error){
+  console.warn('Route loading failed:',error);
+ }
+}
+
+// Calculate marker position along the route.
+function at(progress){
+ let lengths=[];
+ let totalDistance=0;
+
+ for(let i=1;i<coords.length;i++){
+  const distance=L.latLng(coords[i-1])
+   .distanceTo(L.latLng(coords[i]));
+
+  lengths.push(distance);
+  totalDistance+=distance;
+ }
+
+ const target=totalDistance*progress;
+ let accumulated=0;
+
+ for(let i=0;i<lengths.length;i++){
+  if(accumulated+lengths[i]>=target){
+   const t=(target-accumulated)/lengths[i];
+   const a=coords[i];
+   const b=coords[i+1];
+
+   return [
+    a[0]+(b[0]-a[0])*t,
+    a[1]+(b[1]-a[1])*t
+   ];
+  }
+
+  accumulated+=lengths[i];
+ }
+
+ return END;
+}
+
+// Latest state received from the controller.
+let journey={
+ status:'stopped',
+ elapsed:0,
+ updated_at:null
+};
+
+// Calculate current elapsed time.
+function currentElapsed(){
+ let elapsed=Number(journey.elapsed)||0;
+
+ if(journey.status==='moving' && journey.updated_at){
+  const age=Math.max(
+   0,
+   (Date.now()-new Date(journey.updated_at).getTime())/1000
+  );
+
+  elapsed+=age;
+ }
+
+ return Math.min(TOTAL,Math.max(0,elapsed));
+}
+
+// Apply updates received from Supabase.
+function apply(row){
+ if(!row)return;
+
+ journey={
+  status:row.status,
+  elapsed:Number(row.elapsed)||0,
+  updated_at:row.updated_at
+ };
+
+ const progress=Math.min(1,currentElapsed()/TOTAL);
+ marker.setLatLng(at(progress));
+}
+
+// Continuously animate marker between Supabase updates.
+
+function animate(){
+ const elapsed=currentElapsed();
+ const progress=Math.min(1,elapsed/TOTAL);
+ const position=at(progress);
+
+ const next=at(Math.min(1,progress+0.001));
+
+ const angle=Math.atan2(
+  next[1]-position[1],
+  next[0]-position[0]
+ )*180/Math.PI;
+
+ marker.setLatLng(position);
+
+ const arrow=marker.getElement()?.querySelector('svg');
+
+ if(arrow){
+  arrow.style.transform=`rotate(${90-angle}deg)`;
+ }
+
+ requestAnimationFrame(animate);
+}
+
+
+// Connect to Supabase and start synchronization.
+(async()=>{
+
+ if(!sessionId){
+  document.querySelector('.banner small').textContent=
+   'Missing session ID in the shared link';
+  return;
+ }
+
+ if(!window.APP_CONFIG?.SUPABASE_URL||
+    !APP_CONFIG.SUPABASE_ANON_KEY){
+
+  document.querySelector('.banner small').textContent=
+   'Tracking service is not configured';
+  return;
+ }
+
+ // Load route before starting marker animation.
+ await route();
+
+ const sb=supabase.createClient(
+  APP_CONFIG.SUPABASE_URL,
+  APP_CONFIG.SUPABASE_ANON_KEY
+ );
+
+ // Fetch existing journey state.
+ const {data,error}=await sb
+  .from('journey_sessions')
+  .select('*')
+  .eq('session_id',sessionId)
+  .maybeSingle();
+
+ if(error){
+  console.error('Initial session fetch failed:',error);
+ }
+
+ if(data){
+  apply(data);
+ }
+
+ // Subscribe to controller updates.
+ sb.channel('journey-'+sessionId)
+  .on(
+   'postgres_changes',
+   {
+    event:'*',
+    schema:'public',
+    table:'journey_sessions',
+    filter:'session_id=eq.'+sessionId
+   },
+   payload=>{
+    if(payload.new){
+     apply(payload.new);
+    }
+   }
+  )
+  .subscribe(status=>{
+   console.log('Realtime subscription:',status);
+  });
+
+ // Start continuous marker animation.
+ animate();
+
+})();
+</script>
+
+</body>
+</html>
